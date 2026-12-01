@@ -460,6 +460,44 @@ func TestParseInvalidFrameSize(t *testing.T) {
 	}
 }
 
+// TestParseTrailingPadding checks that a tag ending in fewer than
+// a frame header of padding bytes parses fine, instead of reading
+// the following audio data as a frame header and failing with
+// ErrBodyOverflow.
+func TestParseTrailingPadding(t *testing.T) {
+	t.Parallel()
+
+	buf := new(bytes.Buffer)
+	bw := newBufWriter(buf)
+
+	// Tag area: one TIT2 frame (16 bytes) followed by 5 zero padding bytes.
+	writeTagHeader(bw, 16+5, 4)
+	// Write valid TIT2 frame.
+	bw.Write([]byte{0x54, 0x49, 0x54, 0x32, 00, 00, 00, 06, 00, 00, 03}) // header and encoding
+	bw.WriteString("Title")
+	// Write 5 trailing padding bytes.
+	bw.Write([]byte{0, 0, 0, 0, 0})
+	// Audio data following the tag: without the fix the parser reads
+	// these bytes as a frame header. 0x7f bytes decode (synchsafe) to
+	// a frame body far larger than the tag, so the old code fails
+	// with ErrBodyOverflow.
+	bw.Write(bytes.Repeat([]byte{0x7f}, 16))
+	if err := bw.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	tag, err := ParseReader(buf, parseOpts)
+	if tag == nil || err != nil {
+		t.Fatal("Error while parsing tag with trailing padding:", err)
+	}
+	if tag.Title() != "Title" {
+		t.Errorf("Expected title: %q, got: %q", "Title", tag.Title())
+	}
+	if tag.Count() != 1 {
+		t.Errorf("There should be only 1 frame in tag, but there are %v", tag.Count())
+	}
+}
+
 // TestParseEmptyReader checks if ParseReader() correctly parses empty readers.
 func TestParseEmptyReader(t *testing.T) {
 	t.Parallel()
